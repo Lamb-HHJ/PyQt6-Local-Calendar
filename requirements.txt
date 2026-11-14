@@ -1,0 +1,5 @@
+# Runtime dependency
+PyQt6==6.12.0
+
+# Build tool only (needed for packaging, not imported at runtime)
+pyinstaller==6.22.3
