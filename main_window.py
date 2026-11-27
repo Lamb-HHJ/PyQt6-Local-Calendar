@@ -6,9 +6,10 @@ import calendar
 import re
 from datetime import date
 
-from PyQt6.QtCore import QTimer, Qt, pyqtSignal
-from PyQt6.QtGui import QAction
+from PyQt6.QtCore import QRect, QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import QAction, QFont, QFontMetrics, QPainter, QPalette, QTextCursor
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -29,7 +30,7 @@ from config import app_settings
 from data_manager import KIND_SCHEDULE, DataManager, Entry
 from inspiration_wall import InspirationWall
 from themes import Theme, get_theme, main_qss
-from ui_utils import ScheduleItemDelegate
+from ui_utils import ScheduleItemDelegate, ScheduleListWidget
 
 _WEEKDAYS = ("一", "二", "三", "四", "五", "六", "日")
 _WEEKDAY_NAMES = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
@@ -40,16 +41,18 @@ _HINT_DEFAULT = "回车或“添加”立即写入磁盘；点击条目会展开
 
 
 class DayCell(QPushButton):
-    """月历中的一天。"""
+    """月历中的一天：日期固定在左上角，摘要画在下方。"""
 
     def __init__(self, day: date, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.day = day
+        self._summaries: list[str] = []
         self.setObjectName("dayCell")
         self.setFlat(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumHeight(62)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setText("")
 
     def set_content(
         self,
@@ -57,26 +60,54 @@ class DayCell(QPushButton):
         is_today: bool,
         is_selected: bool,
     ) -> None:
-        text = str(self.day.day)
-        if summaries:
-            text += "\n" + "\n".join(summaries)
-        self.setText(text)
+        self._summaries = list(summaries)
         self.setProperty("today", is_today)
         self.setProperty("selected", is_selected)
         self.setProperty("weekend", self.day.weekday() >= 5)
         self.setToolTip(f"{self.day.isoformat()}（{_WEEKDAY_NAMES[self.day.weekday()]}）")
+        self.setAccessibleName(f"{self.day.isoformat()} {_WEEKDAY_NAMES[self.day.weekday()]}")
+        self.setAccessibleDescription("；".join(summaries))
         self.style().unpolish(self)
         self.style().polish(self)
+        self.update()
 
+    def paintEvent(self, event) -> None:  # noqa: D102 - Qt override
+        # 先让 QSS 画背景/边框，再用文字绘制保证日期始终在左上角
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        color = self.palette().color(QPalette.ColorRole.ButtonText)
+        painter.setPen(color)
 
-class ScheduleList(QListWidget):
-    """只允许选中条目；点空白处不改变选择。"""
+        date_font = QFont(self.font())
+        painter.setFont(date_font)
+        metrics = QFontMetrics(date_font)
+        date_height = metrics.height()
+        painter.drawText(
+            QRect(7, 4, max(0, self.width() - 14), date_height),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            str(self.day.day),
+        )
 
-    def mousePressEvent(self, event) -> None:  # noqa: D102 - Qt override
-        if self.itemAt(event.position().toPoint()) is None:
-            event.accept()
+        if not self._summaries:
             return
-        super().mousePressEvent(event)
+        summary_font = QFont(self.font())
+        size = summary_font.pointSizeF()
+        if size > 0:
+            summary_font.setPointSizeF(max(7.0, size - 1.0))
+        painter.setFont(summary_font)
+        painter.drawText(
+            QRect(
+                7,
+                4 + date_height + 2,
+                max(0, self.width() - 14),
+                max(0, self.height() - date_height - 8),
+            ),
+            Qt.AlignmentFlag.AlignLeft
+            | Qt.AlignmentFlag.AlignTop
+            | Qt.TextFlag.TextWordWrap,
+            "\n".join(self._summaries),
+        )
 
 
 class ScheduleEditor(QFrame):
@@ -101,6 +132,8 @@ class ScheduleEditor(QFrame):
         layout.addWidget(title)
 
         row = QHBoxLayout()
+        self.done_check = QCheckBox("已完成")
+        row.addWidget(self.done_check)
         self.time_edit = QLineEdit()
         self.time_edit.setPlaceholderText("HH:MM")
         self.time_edit.setFixedWidth(80)
@@ -136,12 +169,13 @@ class ScheduleEditor(QFrame):
         self._entry = entry
         self.error_label.setText("")
         self.time_edit.setText(entry.time or "")
+        self.done_check.setChecked(entry.done)
         self.text_edit.setPlainText(entry.text)
         self._position()
         self.show()
         self.raise_()
         self.text_edit.setFocus()
-        self.text_edit.selectAll()
+        self.text_edit.moveCursor(QTextCursor.MoveOperation.End)
 
     def close_editor(self) -> None:
         self.hide()
@@ -175,6 +209,7 @@ class ScheduleEditor(QFrame):
                 self._entry.line_no,
                 text,
                 when,
+                done=self.done_check.isChecked(),
             )
         except (ValueError, IndexError) as exc:
             self.error_label.setText(str(exc))
@@ -262,7 +297,7 @@ class MonthView(QWidget):
         self.panel_title.setObjectName("panelTitle")
         panel.addWidget(self.panel_title)
 
-        self.entry_list = ScheduleList()
+        self.entry_list = ScheduleListWidget()
         self.entry_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
         self.entry_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.entry_list.setAlternatingRowColors(True)
@@ -275,6 +310,7 @@ class MonthView(QWidget):
         )
         self.entry_list.itemClicked.connect(self._on_item_clicked)
         self.entry_list.itemDoubleClicked.connect(self._on_item_clicked)
+        self.entry_list.checkToggled.connect(self._toggle_done)
         panel.addWidget(self.entry_list, 1)
 
         input_row = QHBoxLayout()
@@ -425,8 +461,9 @@ class MonthView(QWidget):
 
     @staticmethod
     def _summary(entry: Entry) -> str:
+        mark = "✓ " if entry.done else "○ "
         prefix = f"{entry.time} " if entry.time else ""
-        text = f"{prefix}{entry.text}"
+        text = f"{mark}{prefix}{entry.text}"
         return text if len(text) <= 12 else text[:11] + "…"
 
     # ---------- 编辑区 ----------
@@ -453,6 +490,15 @@ class MonthView(QWidget):
         entry = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(entry, Entry):
             self.editor.open_editor(self.selected_day, entry)
+
+    def _toggle_done(self, entry: object) -> None:
+        if not isinstance(entry, Entry):
+            return
+        try:
+            self.dm.set_done(self.selected_day, entry.line_no, not entry.done)
+        except (ValueError, IndexError):
+            return
+        self._after_change()
 
     def add_from_input(self) -> None:
         raw = self.input_edit.text().strip()
@@ -537,9 +583,20 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.month_view)
         self.month_view.open_entry(day, line_no)
 
+    def open_schedule_view(self) -> None:
+        """悬浮窗“日程”栏目标题：打开月历并回到今天。"""
+        self.tabs.setCurrentWidget(self.month_view)
+        self.month_view.go_today()
+
     def open_inspiration(self, day: date, line_no: int) -> None:
         self.tabs.setCurrentWidget(self.wall)
         self.wall.focus_entry(day, line_no)
+
+    def open_inspiration_view(self) -> None:
+        """悬浮窗“最新灵感”栏目标题：打开灵感墙。"""
+        self.tabs.setCurrentWidget(self.wall)
+        self.wall.refresh()
+        self.wall.play_intro()
 
     def set_data_manager(self, data_manager: DataManager) -> None:
         self.dm = data_manager

@@ -40,6 +40,8 @@ class AppController(QObject):
         self.main_window.dataChanged.connect(self._on_main_changed)
         self.float_window.dataChanged.connect(self._on_float_changed)
         self.float_window.openEntryRequested.connect(self._open_entry)
+        self.float_window.openScheduleRequested.connect(self._open_schedule_view)
+        self.float_window.openInspirationRequested.connect(self._open_inspiration_view)
 
         self.tray = TrayController(
             on_show_main=self.show_main,
@@ -83,6 +85,14 @@ class AppController(QObject):
             self.main_window.open_inspiration(day, line_no)
         else:
             self.main_window.open_schedule(day, line_no)
+
+    def _open_schedule_view(self) -> None:
+        self.show_main()
+        self.main_window.open_schedule_view()
+
+    def _open_inspiration_view(self) -> None:
+        self.show_main()
+        self.main_window.open_inspiration_view()
 
     # ---------- 托盘 ----------
 

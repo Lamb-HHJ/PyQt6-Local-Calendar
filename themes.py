@@ -215,6 +215,8 @@ QPushButton {{ background: {t.surface}; color: {t.text}; border: 1px solid {t.bo
 QPushButton:hover {{ border-color: {t.accent}; }}
 QPushButton:pressed {{ background: {t.accent_soft}; }}
 QPushButton:disabled {{ color: {t.subtext}; }}
+QPushButton#newIdeaBtn {{ background: {t.accent}; color: {t.accent_text}; border: none; border-radius: 6px; padding: 3px 12px; font-size: 12px; }}
+QPushButton#newIdeaBtn:hover {{ background: {t.accent_soft}; color: {t.text}; border: 1px solid {t.accent}; }}
 QPushButton#dayCell {{ text-align: left; padding: 4px 6px; border: 1px solid {t.border}; border-radius: 6px; background: {t.surface}; color: {t.text}; font-size: 12px; }}
 QPushButton#dayCell:hover {{ background: {t.accent_soft}; border-color: {t.accent}; }}
 QPushButton#dayCell[weekend="true"] {{ color: {t.weekend}; }}
@@ -273,9 +275,15 @@ QPushButton#floatHeaderBtn {{ color: {t.header_text}; background: transparent; b
 QPushButton#floatHeaderBtn:hover {{ background: rgba(255,255,255,0.18); }}
 QPushButton#kindBtn {{ background: {t.surface_alt}; color: {t.text}; border: 1px solid {t.border}; border-radius: 5px; padding: 2px 10px; font-size: 12px; }}
 QPushButton#kindBtn:checked {{ background: {t.accent}; color: {t.accent_text}; border-color: {t.accent}; }}
-QLabel#sectionLabel {{ color: {t.subtext}; font-size: 11px; font-weight: bold; }}
+QLabel#sectionLabel {{ color: {t.subtext}; font-size: 11px; font-weight: bold; padding: 2px 4px; border-radius: 4px; }}
+QLabel#sectionLabel:hover {{ background: {t.accent_soft}; color: {t.accent}; }}
+QLabel#popupTitle {{ color: {t.text}; font-size: 14px; font-weight: bold; }}
+QLabel#popupHint {{ color: {t.subtext}; font-size: 11px; }}
+QTextEdit#floatText {{ background: {t.surface_alt}; color: {t.text}; border: 1px solid {t.border}; border-radius: 6px; padding: 4px; font-size: 12px; }}
+QTextEdit#floatText:focus {{ border-color: {t.accent}; background: {t.surface}; }}
 QFrame#latestCard {{ background: {t.surface_alt}; border: 1px solid {t.border}; border-radius: 6px; }}
 QLabel#latestMeta {{ color: {t.subtext}; font-size: 10px; }}
+QLabel#latestTitle {{ color: {t.text}; font-size: 12px; font-weight: bold; }}
 QLabel#latestText {{ color: {t.text}; font-size: 12px; }}
 QListWidget#floatList {{ background: {t.surface}; alternate-background-color: {t.surface_alt}; color: {t.text}; border: 1px solid {t.border}; border-radius: 6px; font-size: 12px; }}
 QListWidget#floatList::item {{ padding: 3px 4px; }}

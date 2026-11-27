@@ -4,14 +4,23 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from PyQt6.QtCore import QDate, QRect, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPixmap, QTextCharFormat
+from PyQt6.QtCore import (
+    QDate,
+    QParallelAnimationGroup,
+    QPropertyAnimation,
+    QRect,
+    Qt,
+    QTimer,
+    pyqtSignal,
+)
+from PyQt6.QtGui import QColor, QPixmap, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QCalendarWidget,
     QCheckBox,
     QDateEdit,
     QFileDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -22,7 +31,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from data_manager import KEEP_IMAGE, KIND_INSPIRATION, DataManager, Entry
+from data_manager import (
+    DEFAULT_INSPIRATION_TITLE,
+    KEEP_IMAGE,
+    KIND_INSPIRATION,
+    DataManager,
+    Entry,
+)
 from themes import Theme, calendar_qss, get_theme
 
 
@@ -35,10 +50,25 @@ def _readable_text_color(background: str) -> str:
     brightness = 0.299 * red + 0.587 * green + 0.114 * blue
     return "#202020" if brightness >= 160 else "#ffffff"
 
+
+def _divider_style(text_color: str) -> str:
+    color = QColor(text_color)
+    return (
+        f"background: rgba({color.red()}, {color.green()}, {color.blue()}, 25%);"
+    )
+
 GRID_COLUMNS = 4
 GRID_ROWS = 4
 MAX_CARDS = GRID_COLUMNS * GRID_ROWS  # 16
 CARD_GAP = 10
+
+# 4×4 配色模板：同一行/列不重复，所有相邻（含对角）块也不重复。
+COLOR_PATTERN = (
+    (0, 1, 2, 3),
+    (2, 3, 0, 1),
+    (1, 4, 5, 2),
+    (3, 0, 1, 4),
+)
 
 
 class InspirationCard(QFrame):
@@ -51,13 +81,18 @@ class InspirationCard(QFrame):
         theme: Theme,
         image_path,
         highlighted: bool = False,
+        color_index: int = 0,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.day = day
         self.entry = entry
         self.setObjectName("inspirationCard")
-        background = theme.card_colors[entry.line_no % len(theme.card_colors)]
+        pattern_row = (color_index // GRID_COLUMNS) % GRID_ROWS
+        pattern_col = color_index % GRID_COLUMNS
+        pattern = COLOR_PATTERN[pattern_row][pattern_col]
+        background = theme.card_colors[pattern % len(theme.card_colors)]
+        self.background = background
         card_text = _readable_text_color(background)
         border = theme.accent if highlighted else theme.border
         width = 2 if highlighted else 1
@@ -81,9 +116,29 @@ class InspirationCard(QFrame):
         layout.addWidget(meta)
         self.meta_label = meta
 
+        title = QLabel(entry.title or DEFAULT_INSPIRATION_TITLE)
+        title.setWordWrap(True)
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setStyleSheet(
+            f"color: {card_text}; font-size: 14px; font-weight: bold;"
+        )
+        layout.addWidget(title)
+        self.title_label = title
+
+        divider = QFrame()
+        divider.setObjectName("cardDivider")
+        divider.setFixedHeight(1)
+        divider.setStyleSheet(
+            f"QFrame#cardDivider {{ {_divider_style(card_text)} border: none; }}"
+        )
+        layout.addWidget(divider)
+        self.divider = divider
+
         body = QLabel(entry.text)
         body.setWordWrap(True)
-        body.setStyleSheet(f"color: {card_text}; font-size: 15px;")
+        body.setTextFormat(Qt.TextFormat.PlainText)
+        body.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        body.setStyleSheet(f"color: {card_text}; font-size: 13px;")
         layout.addWidget(body, 1)
         self.body_label = body
 
@@ -93,7 +148,10 @@ class InspirationCard(QFrame):
         layout.addWidget(self.image_label)
         self._update_image()
 
-        self.setToolTip(f"{day.isoformat()} · 点击展开编辑")
+        self.setToolTip(
+            f"{day.isoformat()} · {entry.title or DEFAULT_INSPIRATION_TITLE}\n"
+            f"{entry.text}\n点击展开编辑"
+        )
 
     def resizeEvent(self, event) -> None:  # noqa: D102 - Qt override
         super().resizeEvent(event)
@@ -134,10 +192,10 @@ class InspirationWall(QWidget):
         self._range: tuple[date, date] | None = None
         self._edit_day: date | None = None
         self._edit_entry: Entry | None = None
+        self._new_mode = False
         self._pending_image: str | None = None
         self._remove_image = False
-        self._intro_timer: QTimer | None = None
-        self._intro_index = 0
+        self._intro_group: QParallelAnimationGroup | None = None
         self._layout_timer = QTimer(self)
         self._layout_timer.setSingleShot(True)
         self._layout_timer.timeout.connect(self._relayout)
@@ -194,11 +252,20 @@ class InspirationWall(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.canvas = QWidget()
         self.canvas.setObjectName("wallCanvas")
         self.scroll.setWidget(self.canvas)
         root.addWidget(self.scroll, 1)
+
+        bottom = QHBoxLayout()
+        bottom.addStretch(1)
+        self.new_btn = QPushButton("有新想法")
+        self.new_btn.setObjectName("newIdeaBtn")
+        self.new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_btn.setFixedHeight(26)
+        bottom.addWidget(self.new_btn)
+        root.addLayout(bottom)
 
         self._build_editor()
         self.search_edit.textChanged.connect(self._on_search_changed)
@@ -208,6 +275,7 @@ class InspirationWall(QWidget):
         self.date_edit.dateChanged.connect(self._on_date_changed)
         self.archive_filter.toggled.connect(lambda _checked: self.refresh())
         self.reset_btn.clicked.connect(self._reset_filters)
+        self.new_btn.clicked.connect(lambda: self.open_new())
         self.refresh()
 
     # ---------- 展开编辑层 ----------
@@ -223,10 +291,15 @@ class InspirationWall(QWidget):
 
         title = QLabel("编辑灵感")
         title.setObjectName("editorTitle")
+        self.editor_title = title
         layout.addWidget(title)
 
+        self.edit_title = QLineEdit()
+        self.edit_title.setPlaceholderText("标题（可留空，默认：新想法）")
+        layout.addWidget(self.edit_title)
+
         self.edit_text = QTextEdit()
-        self.edit_text.setPlaceholderText("灵感内容（支持换行，保存时折叠为一行）")
+        self.edit_text.setPlaceholderText("灵感内容（支持换行）")
         self.edit_text.setAcceptRichText(False)
         self.edit_text.setMinimumHeight(160)
         layout.addWidget(self.edit_text, 6)
@@ -255,6 +328,7 @@ class InspirationWall(QWidget):
         delete_btn = QPushButton("删除")
         cancel_btn = QPushButton("取消")
         save_btn = QPushButton("保存")
+        self.delete_btn = delete_btn
         delete_btn.clicked.connect(self._delete_entry)
         cancel_btn.clicked.connect(self.close_editor)
         save_btn.clicked.connect(self._save_entry)
@@ -270,9 +344,13 @@ class InspirationWall(QWidget):
             self.editor.setParent(window)
         self._edit_day = day
         self._edit_entry = entry
+        self._new_mode = False
         self._pending_image = None
         self._remove_image = False
         self.editor_error.setText("")
+        self.editor_title.setText("编辑灵感")
+        self.delete_btn.show()
+        self.edit_title.setText(entry.title or "")
         self.edit_text.setPlainText(entry.text)
         self.archive_check.setChecked(entry.archived)
         self._position_editor()
@@ -280,12 +358,35 @@ class InspirationWall(QWidget):
         self.editor.show()
         self.editor.raise_()
         self.edit_text.setFocus()
-        self.edit_text.selectAll()
+        self.edit_text.moveCursor(QTextCursor.MoveOperation.End)
+
+    def open_new(self, day: date | None = None) -> None:
+        """从“有新想法”按钮打开空白编辑层。"""
+        window = self.window()
+        if window is not None and self.editor.parentWidget() is not window:
+            self.editor.setParent(window)
+        self._edit_day = day or date.today()
+        self._edit_entry = None
+        self._new_mode = True
+        self._pending_image = None
+        self._remove_image = False
+        self.editor_error.setText("")
+        self.editor_title.setText("新建灵感")
+        self.delete_btn.hide()
+        self.edit_title.clear()
+        self.edit_text.clear()
+        self.archive_check.setChecked(False)
+        self._position_editor()
+        self._show_editor_image(None)
+        self.editor.show()
+        self.editor.raise_()
+        self.edit_title.setFocus()
 
     def close_editor(self) -> None:
         self.editor.hide()
         self._edit_day = None
         self._edit_entry = None
+        self._new_mode = False
         self._pending_image = None
         self._remove_image = False
 
@@ -347,33 +448,54 @@ class InspirationWall(QWidget):
         self._show_editor_image(None)
 
     def _save_entry(self) -> None:
-        if self._edit_day is None or self._edit_entry is None:
+        if self._edit_day is None:
             return
         text = self.edit_text.toPlainText().strip()
         if not text:
             self.editor_error.setText("内容不能为空")
             return
+        title = self.edit_title.text().strip() or DEFAULT_INSPIRATION_TITLE
+        was_new = self._new_mode
         try:
-            self.dm.update(
-                KIND_INSPIRATION,
-                self._edit_day,
-                self._edit_entry.line_no,
-                text,
-                None,
-                image=None if self._remove_image else KEEP_IMAGE,
-                archived=self.archive_check.isChecked(),
-            )
-            if self._pending_image:
-                self.dm.attach_image(
+            if self._new_mode:
+                entry = self.dm.add(
+                    KIND_INSPIRATION,
+                    self._edit_day,
+                    text,
+                    title=title,
+                )
+                if self._pending_image:
+                    self.dm.attach_image(
+                        self._edit_day,
+                        entry.line_no,
+                        self._pending_image,
+                    )
+            else:
+                if self._edit_entry is None:
+                    return
+                self.dm.update(
+                    KIND_INSPIRATION,
                     self._edit_day,
                     self._edit_entry.line_no,
-                    self._pending_image,
+                    text,
+                    None,
+                    image=None if self._remove_image else KEEP_IMAGE,
+                    archived=self.archive_check.isChecked(),
+                    title=title,
                 )
+                if self._pending_image:
+                    self.dm.attach_image(
+                        self._edit_day,
+                        self._edit_entry.line_no,
+                        self._pending_image,
+                    )
         except (ValueError, IndexError, OSError) as exc:
             self.editor_error.setText(str(exc))
             return
         self.close_editor()
         self.refresh()
+        if was_new:
+            self.play_intro()
         self.dataChanged.emit()
 
     def _delete_entry(self) -> None:
@@ -492,8 +614,6 @@ class InspirationWall(QWidget):
         if self.archive_filter is not None and not self.archive_filter.isChecked():
             matches = [pair for pair in matches if not pair[1].archived]
         matches.sort(key=lambda pair: (pair[0], pair[1].line_no))
-        if len(matches) > MAX_CARDS:
-            matches = matches[-MAX_CARDS:]  # 超 16 块时隐去最旧的
         return matches
 
     def refresh(self) -> None:
@@ -505,7 +625,7 @@ class InspirationWall(QWidget):
 
         if not matches:
             hint = QLabel(
-                "这个范围里还没有灵感。\n在悬浮窗右侧直接输入，或换一个日期/关键词。"
+                "这个范围里还没有灵感。\n点击右下角“有新想法”，或换一个日期/关键词。"
             )
             hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
             hint.setStyleSheet(f"color: {self.theme.subtext}; padding: 40px;")
@@ -515,7 +635,7 @@ class InspirationWall(QWidget):
             self._cards = []
             return
 
-        for day, entry in matches:
+        for color_index, (day, entry) in enumerate(matches):
             highlighted = self._highlight == (day, entry.line_no)
             card = InspirationCard(
                 day,
@@ -523,6 +643,7 @@ class InspirationWall(QWidget):
                 self.theme,
                 self._resolve(entry),
                 highlighted,
+                color_index,
                 self.canvas,
             )
             card.activated.connect(
@@ -541,10 +662,17 @@ class InspirationWall(QWidget):
         viewport = self.scroll.viewport()
         width = max(viewport.width(), 320)
         height = max(viewport.height(), 240)
-        self.canvas.resize(width, height)
+        count = len(self._cards)
+        rows = max(GRID_ROWS, (count + GRID_COLUMNS - 1) // GRID_COLUMNS)
 
         cell_width = max(80, (width - CARD_GAP * (GRID_COLUMNS + 1)) // GRID_COLUMNS)
         cell_height = max(70, (height - CARD_GAP * (GRID_ROWS + 1)) // GRID_ROWS)
+        canvas_height = max(
+            height, CARD_GAP + rows * (cell_height + CARD_GAP)
+        )
+        self.canvas.setMinimumHeight(canvas_height)
+        self.canvas.resize(width, canvas_height)
+
         for index, (_day, _entry, card) in enumerate(self._cards):
             row = index // GRID_COLUMNS
             column = index % GRID_COLUMNS
@@ -561,30 +689,30 @@ class InspirationWall(QWidget):
         self._stop_intro()
         if not self._cards:
             return
+        group = QParallelAnimationGroup(self)
         for _day, _entry, card in self._cards:
-            card.hide()
-        self._intro_index = 0
-        self._intro_timer = QTimer(self)
-        self._intro_timer.setInterval(40)  # 0.04 秒/个
-        self._intro_timer.timeout.connect(self._reveal_next)
-        self._intro_timer.start()
-
-    def _reveal_next(self) -> None:
-        if self._intro_timer is None:
-            return
-        if self._intro_index >= len(self._cards):
-            self._stop_intro()
-            return
-        _day, _entry, card = self._cards[self._intro_index]
-        card.show()
-        card.raise_()
-        self._intro_index += 1
+            effect = QGraphicsOpacityEffect(card)
+            effect.setOpacity(0.0)
+            card.setGraphicsEffect(effect)
+            card.show()
+            card.raise_()
+            animation = QPropertyAnimation(effect, b"opacity", group)
+            animation.setDuration(400)  # 0.4 秒，整体不超过 0.5 秒
+            animation.setStartValue(0.0)
+            animation.setEndValue(1.0)
+            group.addAnimation(animation)
+        self._intro_group = group
+        group.start()
 
     def _stop_intro(self) -> None:
-        if self._intro_timer is not None:
-            self._intro_timer.stop()
-            self._intro_timer.deleteLater()
-            self._intro_timer = None
+        if self._intro_group is not None:
+            self._intro_group.stop()
+            self._intro_group.deleteLater()
+            self._intro_group = None
+        for _day, _entry, card in self._cards:
+            effect = card.graphicsEffect()
+            if isinstance(effect, QGraphicsOpacityEffect):
+                effect.setOpacity(1.0)
 
     # ---------- 清理 / 事件 ----------
 
